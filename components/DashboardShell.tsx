@@ -2,27 +2,20 @@
 /**
  * components/DashboardShell.tsx
  *
- * Layout shell — desktop sidebar + mobile Sheet drawer.
- * IMPORTANT: SidebarContent is NOT defined as an inner component.
- * Defining components inside render functions causes React to treat them
- * as new types on every render, which crashes Portals (Sheet on mobile).
- * Instead, sidebar JSX is inlined directly.
+ * Layout shell — desktop sidebar + mobile CSS drawer (NO Portal/Sheet).
+ * The Sheet component was crashing on mobile Chrome because Radix Dialog
+ * Portals can fail on certain mobile webviews. Replaced with a plain
+ * CSS transform-based drawer that's 100% reliable.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
-import { Menu, MessageSquareText, Bell, LogOut } from 'lucide-react'
+import { Menu, MessageSquareText, Bell, LogOut, X } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { createClient } from '@/lib/supabase/client'
 import { signOut } from '@/app/actions/auth'
 import AddFriendForm from '@/components/AddFriendForm'
@@ -37,22 +30,165 @@ interface Props {
   children?: React.ReactNode
 }
 
-// ── Sidebar JSX extracted as a pure function (not a React component) ──────────
-// This avoids the "new component type on every render" problem.
-function renderSidebar({
+export default function DashboardShell({
   profile,
-  avatarInitials,
-  friendRequests,
-  chats,
-  onRequestHandled,
-}: {
-  profile: Profile
-  avatarInitials: string
-  friendRequests: FriendRequestWithProfile[]
-  chats: ChatWithDetails[]
-  onRequestHandled: (id: string) => void
-}) {
-  return (
+  initialFriendRequests,
+  initialChats,
+  children,
+}: Props) {
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [friendRequests, setFriendRequests] =
+    useState<FriendRequestWithProfile[]>(initialFriendRequests)
+  const [chats, setChats] = useState<ChatWithDetails[]>(initialChats)
+  const pathname = usePathname()
+  const isInChat = pathname.startsWith('/chat/')
+  const drawerRef = useRef<HTMLDivElement>(null)
+
+  const avatarInitials = (profile.full_name ?? profile.username)
+    .split(' ')
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2)
+
+  const handleRequestRemoved = useCallback((requestId: string) => {
+    setFriendRequests((prev) => prev.filter((r) => r.id !== requestId))
+  }, [])
+
+  // Close drawer when navigating (e.g. clicking a chat)
+  useEffect(() => {
+    setDrawerOpen(false)
+  }, [pathname])
+
+  // Close drawer on Escape key
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    if (drawerOpen) {
+      document.addEventListener('keydown', handler)
+      // Prevent body scroll when drawer is open
+      document.body.style.overflow = 'hidden'
+    }
+    return () => {
+      document.removeEventListener('keydown', handler)
+      document.body.style.overflow = ''
+    }
+  }, [drawerOpen])
+
+  // ── Realtime subscriptions ──────────────────────────────────────────────
+  useEffect(() => {
+    const supabase = createClient()
+
+    const frChannel = supabase
+      .channel('shell-friend-requests')
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'friend_requests',
+          filter: `receiver_id=eq.${profile.id}`,
+        },
+        async (payload) => {
+          const newReq = payload.new as FriendRequestWithProfile
+          if (newReq.status !== 'pending') return
+          const { data: sender } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', newReq.sender_id)
+            .single<Profile>()
+
+          if (sender) {
+            setFriendRequests((prev) => {
+              if (prev.some((r) => r.id === newReq.id)) return prev
+              return [{ ...newReq, sender, receiver: profile }, ...prev]
+            })
+          }
+        }
+      )
+      .subscribe()
+
+    const frUpdateChannel = supabase
+      .channel('shell-fr-updates')
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'friend_requests',
+          filter: `receiver_id=eq.${profile.id}`,
+        },
+        (payload) => {
+          const updated = payload.new as { id: string; status: string }
+          if (updated.status !== 'pending') {
+            setFriendRequests((prev) => prev.filter((r) => r.id !== updated.id))
+          }
+        }
+      )
+      .subscribe()
+
+    const chatChannel = supabase
+      .channel('shell-new-chats')
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'chat_participants',
+          filter: `user_id=eq.${profile.id}`,
+        },
+        async (payload) => {
+          const { chat_id } = payload.new as { chat_id: string; user_id: string }
+
+          const { data: otherRows } = await supabase
+            .from('chat_participants')
+            .select('user_id')
+            .eq('chat_id', chat_id)
+            .neq('user_id', profile.id)
+
+          const otherId = otherRows?.[0]?.user_id
+          if (!otherId) return
+
+          const { data: otherProfile } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', otherId)
+            .single<Profile>()
+
+          const { data: chatMeta } = await supabase
+            .from('chats')
+            .select('id, created_at')
+            .eq('id', chat_id)
+            .single()
+
+          if (otherProfile && chatMeta) {
+            setChats((prev) => {
+              if (prev.find((c) => c.id === chat_id)) return prev
+              return [
+                {
+                  ...chatMeta,
+                  other_user: otherProfile,
+                  last_message: null,
+                  unread_count: 0,
+                },
+                ...prev,
+              ]
+            })
+          }
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(frChannel)
+      supabase.removeChannel(frUpdateChannel)
+      supabase.removeChannel(chatChannel)
+    }
+  }, [profile.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Sidebar content (rendered once, shared) ─────────────────────────────
+  const sidebarInner = (
     <div className="flex h-full flex-col overflow-hidden">
       {/* User info + logout */}
       <div className="flex items-center gap-3 px-4 py-4">
@@ -113,14 +249,14 @@ function renderSidebar({
         </div>
         <FriendRequestList
           requests={friendRequests}
-          onRequestHandled={onRequestHandled}
+          onRequestHandled={handleRequestRemoved}
         />
       </div>
 
       <Separator />
 
       {/* Chats */}
-      <div className="flex min-h-0 flex-1 flex-col px-2 py-3">
+      <div className="flex min-h-0 flex-1 flex-col px-2 py-3 overflow-hidden">
         <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
           Chats
         </p>
@@ -130,178 +266,51 @@ function renderSidebar({
       </div>
     </div>
   )
-}
-
-// ── Main shell ─────────────────────────────────────────────────────────────────
-
-export default function DashboardShell({
-  profile,
-  initialFriendRequests,
-  initialChats,
-  children,
-}: Props) {
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [friendRequests, setFriendRequests] =
-    useState<FriendRequestWithProfile[]>(initialFriendRequests)
-  const [chats, setChats] = useState<ChatWithDetails[]>(initialChats)
-  const pathname = usePathname()
-  const isInChat = pathname.startsWith('/chat/')
-
-  const avatarInitials = (profile.full_name ?? profile.username)
-    .split(' ')
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2)
-
-  const handleRequestRemoved = useCallback((requestId: string) => {
-    setFriendRequests((prev) => prev.filter((r) => r.id !== requestId))
-  }, [])
-
-  // ── Realtime subscriptions ──────────────────────────────────────────────────
-  useEffect(() => {
-    const supabase = createClient()
-
-    // 1. New incoming friend requests
-    const frChannel = supabase
-      .channel('shell-friend-requests')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'friend_requests',
-          filter: `receiver_id=eq.${profile.id}`,
-        },
-        async (payload) => {
-          const newReq = payload.new as FriendRequestWithProfile
-          if (newReq.status !== 'pending') return
-          const { data: sender } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', newReq.sender_id)
-            .single<Profile>()
-
-          if (sender) {
-            setFriendRequests((prev) => {
-              if (prev.some((r) => r.id === newReq.id)) return prev
-              return [{ ...newReq, sender, receiver: profile }, ...prev]
-            })
-          }
-        }
-      )
-      .subscribe()
-
-    // 2. Friend request accepted/rejected — remove from list
-    const frUpdateChannel = supabase
-      .channel('shell-fr-updates')
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'friend_requests',
-          filter: `receiver_id=eq.${profile.id}`,
-        },
-        (payload) => {
-          const updated = payload.new as { id: string; status: string }
-          if (updated.status !== 'pending') {
-            setFriendRequests((prev) => prev.filter((r) => r.id !== updated.id))
-          }
-        }
-      )
-      .subscribe()
-
-    // 3. New chat appears (when a request is accepted)
-    const chatChannel = supabase
-      .channel('shell-new-chats')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'chat_participants',
-          filter: `user_id=eq.${profile.id}`,
-        },
-        async (payload) => {
-          const { chat_id } = payload.new as { chat_id: string; user_id: string }
-
-          const { data: otherRows } = await supabase
-            .from('chat_participants')
-            .select('user_id')
-            .eq('chat_id', chat_id)
-            .neq('user_id', profile.id)
-
-          const otherId = otherRows?.[0]?.user_id
-          if (!otherId) return
-
-          const { data: otherProfile } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', otherId)
-            .single<Profile>()
-
-          const { data: chatMeta } = await supabase
-            .from('chats')
-            .select('id, created_at')
-            .eq('id', chat_id)
-            .single()
-
-          if (otherProfile && chatMeta) {
-            setChats((prev) => {
-              if (prev.find((c) => c.id === chat_id)) return prev
-              return [
-                {
-                  ...chatMeta,
-                  other_user: otherProfile,
-                  last_message: null,
-                  unread_count: 0,
-                },
-                ...prev,
-              ]
-            })
-          }
-        }
-      )
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(frChannel)
-      supabase.removeChannel(frUpdateChannel)
-      supabase.removeChannel(chatChannel)
-    }
-  }, [profile.id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const sidebarProps = {
-    profile,
-    avatarInitials,
-    friendRequests,
-    chats,
-    onRequestHandled: handleRequestRemoved,
-  }
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {/* ── Desktop sidebar ──────────────────────────────────────────────────── */}
+      {/* ── Desktop sidebar (always visible on md+) ──────────────────────── */}
       <aside className="hidden w-72 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
-        {renderSidebar(sidebarProps)}
+        {sidebarInner}
       </aside>
 
-      {/* ── Mobile drawer ────────────────────────────────────────────────────── */}
-      <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-        <SheetContent
-          side="left"
-          className="w-72 p-0 bg-sidebar border-r border-sidebar-border"
+      {/* ── Mobile drawer (CSS transform, NO Portal) ─────────────────────── */}
+      {/* Overlay */}
+      <div
+        className={`
+          fixed inset-0 z-40 bg-black/50 transition-opacity duration-200 md:hidden
+          ${drawerOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}
+        `}
+        onClick={() => setDrawerOpen(false)}
+        aria-hidden="true"
+      />
+      {/* Drawer panel */}
+      <div
+        ref={drawerRef}
+        className={`
+          fixed inset-y-0 left-0 z-50 w-72 bg-sidebar border-r border-sidebar-border
+          transform transition-transform duration-200 ease-out md:hidden
+          ${drawerOpen ? 'translate-x-0' : '-translate-x-full'}
+        `}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation menu"
+      >
+        {/* Close button */}
+        <Button
+          id="drawer-close-btn"
+          variant="ghost"
+          size="icon"
+          onClick={() => setDrawerOpen(false)}
+          className="absolute top-3 right-3 z-10 h-7 w-7 text-muted-foreground"
+          aria-label="Close menu"
         >
-          <SheetHeader className="sr-only">
-            <SheetTitle>PrivyChat Menu</SheetTitle>
-          </SheetHeader>
-          {/* Inline JSX — NOT a component definition, avoids Portal crash */}
-          {renderSidebar(sidebarProps)}
-        </SheetContent>
-      </Sheet>
+          <X className="h-4 w-4" />
+        </Button>
+        {sidebarInner}
+      </div>
 
-      {/* ── Main area ────────────────────────────────────────────────────────── */}
+      {/* ── Main content area ────────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile top bar — hidden when inside a chat */}
         {!isInChat && (
@@ -310,7 +319,7 @@ export default function DashboardShell({
               id="sidebar-open-btn"
               variant="ghost"
               size="icon"
-              onClick={() => setSidebarOpen(true)}
+              onClick={() => setDrawerOpen(true)}
               className="shrink-0"
               aria-label="Open menu"
             >
