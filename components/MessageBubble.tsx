@@ -113,9 +113,9 @@ export function MessageBubble({
           onBlur={() => setTimeout(() => setPickerOpen(false), 150)}
           className={cn(
             'relative rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm text-left',
-            'touch-manipulation select-text',
+            'touch-manipulation select-text transition-opacity active:opacity-80',
             isOwn
-              ? 'rounded-br-sm bg-primary text-primary-foreground'
+              ? 'rounded-br-sm bg-gradient-to-br from-primary via-primary to-primary/80 text-primary-foreground shadow-primary/20'
               : 'rounded-bl-sm bg-muted text-foreground'
           )}
         >

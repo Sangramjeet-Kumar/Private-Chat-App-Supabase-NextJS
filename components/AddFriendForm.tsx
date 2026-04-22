@@ -42,14 +42,14 @@ export default function AddFriendForm() {
         autoCapitalize="off"
         spellCheck={false}
         disabled={isPending}
-        className="h-9 flex-1 bg-sidebar-accent/50 border-sidebar-border text-sm"
+        className="h-9 flex-1 bg-sidebar-accent/30 border-sidebar-border text-sm transition-all focus:bg-sidebar-accent/60 focus:ring-primary/30"
       />
       <Button
         id="add-friend-submit"
         type="submit"
         size="sm"
         disabled={isPending}
-        className="h-9 shrink-0"
+        className="h-9 shrink-0 transition-all hover:scale-105 active:scale-95 bg-primary/90 hover:bg-primary shadow-sm hover:shadow-primary/20"
         aria-label="Send friend request"
       >
         {isPending ? (

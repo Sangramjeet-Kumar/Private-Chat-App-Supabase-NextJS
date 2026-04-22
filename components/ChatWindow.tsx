@@ -347,7 +347,7 @@ export default function ChatWindow({
   return (
     <div className="flex h-full flex-col bg-background">
       {/* ── Header ─────────────────────────────────────────────────────── */}
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background/95 px-3 backdrop-blur-sm">
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border/60 bg-gradient-to-r from-background via-background to-primary/5 px-3 backdrop-blur-sm">
         {/* Back button (always visible — on desktop closes chat, on mobile goes back) */}
         <Button
           id="chat-back-btn"
@@ -454,9 +454,9 @@ export default function ChatWindow({
         <div className="flex items-end gap-2">
           <div
             className={cn(
-              'flex flex-1 items-end rounded-2xl border border-input bg-muted/50 px-3 py-2',
-              'focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50',
-              'transition-all'
+              'flex flex-1 items-end rounded-2xl border border-input bg-muted/40 px-3 py-2',
+              'focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20',
+              'transition-all duration-200'
             )}
           >
             <textarea
@@ -482,7 +482,12 @@ export default function ChatWindow({
             size="icon"
             onClick={sendMessage}
             disabled={!inputValue.trim() || isSending}
-            className="h-10 w-10 shrink-0 rounded-full"
+            className={cn(
+              'h-10 w-10 shrink-0 rounded-full transition-all duration-200',
+              inputValue.trim()
+                ? 'bg-[var(--send)] text-[var(--send-foreground)] hover:opacity-90 shadow-md shadow-[var(--send)]/30 scale-100'
+                : 'bg-muted text-muted-foreground'
+            )}
             aria-label="Send message"
           >
             <Send className="h-4 w-4" />

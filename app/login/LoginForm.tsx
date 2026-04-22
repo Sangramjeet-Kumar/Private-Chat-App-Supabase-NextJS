@@ -82,11 +82,11 @@ export default function LoginForm() {
     <div className="w-full max-w-sm">
       {/* Brand */}
       <div className="mb-8 flex flex-col items-center gap-3 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 shadow-inner">
           <MessageSquareText className="h-7 w-7 text-primary" />
         </div>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent pb-1">
             PrivyChat
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -121,7 +121,8 @@ export default function LoginForm() {
             className="
               w-full rounded-lg border border-input bg-muted/30 px-3 py-2.5
               text-sm text-foreground placeholder:text-muted-foreground
-              focus:outline-none focus:ring-2 focus:ring-ring
+              transition-all duration-200
+              focus:outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20
               disabled:cursor-not-allowed disabled:opacity-50
             "
           />
@@ -146,7 +147,8 @@ export default function LoginForm() {
               className="
                 w-full rounded-lg border border-input bg-muted/30 px-3 py-2.5 pr-10
                 text-sm text-foreground placeholder:text-muted-foreground
-                focus:outline-none focus:ring-2 focus:ring-ring
+                transition-all duration-200
+                focus:outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20
                 disabled:cursor-not-allowed disabled:opacity-50
               "
             />
@@ -179,10 +181,10 @@ export default function LoginForm() {
           type="submit"
           disabled={isLoading}
           className="
-            mt-1 flex items-center justify-center gap-2 rounded-lg
-            bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground
-            transition-opacity hover:opacity-90
-            disabled:cursor-not-allowed disabled:opacity-60
+            mt-2 flex items-center justify-center gap-2 rounded-lg
+            bg-gradient-to-r from-primary to-primary/80 px-4 py-2.5 text-sm font-semibold text-primary-foreground
+            shadow-md shadow-primary/20 transition-all duration-200 hover:scale-[1.02] hover:shadow-primary/30
+            disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:scale-100
           "
         >
           {isLoading ? (

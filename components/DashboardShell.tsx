@@ -210,24 +210,12 @@ export default function DashboardShell({
         role="navigation"
         aria-label="Sidebar"
       >
-        {/* Mobile close button */}
-        <Button
-          id="drawer-close-btn"
-          variant="ghost"
-          size="icon"
-          onClick={() => setDrawerOpen(false)}
-          className="absolute top-3 right-3 z-10 h-7 w-7 text-muted-foreground md:hidden"
-          aria-label="Close menu"
-        >
-          <X className="h-4 w-4" />
-        </Button>
-
         <div className="flex h-full flex-col overflow-hidden">
-          {/* User info + logout */}
-          <div className="flex items-center gap-3 px-4 py-4">
-            <Avatar className="h-10 w-10 ring-2 ring-primary/20">
+          {/* User info row — gradient header */}
+          <div className="flex items-center gap-3 px-4 py-4 bg-gradient-to-br from-primary/15 via-transparent to-transparent">
+            <Avatar className="h-10 w-10 ring-2 ring-primary/30 shadow-lg">
               <AvatarImage src={profile.avatar_url ?? undefined} />
-              <AvatarFallback className="bg-primary/10 text-primary font-bold">
+              <AvatarFallback className="bg-primary/20 text-primary font-bold">
                 {avatarInitials}
               </AvatarFallback>
             </Avatar>
@@ -239,7 +227,19 @@ export default function DashboardShell({
                 @{profile.username}
               </p>
             </div>
-            <form action={signOut}>
+            {/* Mobile: X close button */}
+            <Button
+              id="drawer-close-btn"
+              variant="ghost"
+              size="icon"
+              onClick={() => setDrawerOpen(false)}
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground md:hidden"
+              aria-label="Close menu"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+            {/* Desktop: logout button */}
+            <form action={signOut} className="hidden md:block">
               <Button
                 id="logout-btn"
                 type="submit"
@@ -294,26 +294,45 @@ export default function DashboardShell({
               <ChatList chats={chats} currentUserId={profile.id} />
             </ScrollArea>
           </div>
+
+          {/* Mobile-only: logout at bottom of drawer */}
+          <div className="md:hidden border-t border-sidebar-border p-3">
+            <form action={signOut}>
+              <Button
+                type="submit"
+                variant="ghost"
+                className="w-full justify-start gap-2 text-muted-foreground hover:text-destructive"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-4 w-4" />
+                Sign out
+              </Button>
+            </form>
+          </div>
         </div>
       </aside>
 
       {/* ── Main content ─────────────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
         {!isInChat && (
-          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:hidden">
+          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border/60 bg-gradient-to-r from-background via-background to-primary/5 px-4 md:hidden">
             <Button
               id="sidebar-open-btn"
               variant="ghost"
               size="icon"
               onClick={() => setDrawerOpen(true)}
-              className="shrink-0"
+              className="shrink-0 hover:bg-primary/10"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
             </Button>
             <div className="flex items-center gap-2">
-              <MessageSquareText className="h-5 w-5 text-primary" />
-              <span className="font-bold tracking-tight">PrivyChat</span>
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/15">
+                <MessageSquareText className="h-4 w-4 text-primary" />
+              </div>
+              <span className="font-bold tracking-tight bg-gradient-to-r from-primary to-primary/60 bg-clip-text text-transparent">
+                PrivyChat
+              </span>
             </div>
             {friendRequests.length > 0 && (
               <Bell className="ml-auto h-5 w-5 text-primary animate-pulse" />
