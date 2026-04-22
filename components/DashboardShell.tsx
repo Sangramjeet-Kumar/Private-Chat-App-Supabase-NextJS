@@ -3,8 +3,10 @@
  * components/DashboardShell.tsx
  *
  * Layout shell — desktop sidebar + mobile Sheet drawer.
- * Contains: user info, logout, add friend, friend requests, chat list.
- * Realtime subscriptions for new requests + new chats.
+ * IMPORTANT: SidebarContent is NOT defined as an inner component.
+ * Defining components inside render functions causes React to treat them
+ * as new types on every render, which crashes Portals (Sheet on mobile).
+ * Instead, sidebar JSX is inlined directly.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -14,6 +16,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Sheet,
   SheetContent,
@@ -33,6 +36,103 @@ interface Props {
   initialChats: ChatWithDetails[]
   children?: React.ReactNode
 }
+
+// ── Sidebar JSX extracted as a pure function (not a React component) ──────────
+// This avoids the "new component type on every render" problem.
+function renderSidebar({
+  profile,
+  avatarInitials,
+  friendRequests,
+  chats,
+  onRequestHandled,
+}: {
+  profile: Profile
+  avatarInitials: string
+  friendRequests: FriendRequestWithProfile[]
+  chats: ChatWithDetails[]
+  onRequestHandled: (id: string) => void
+}) {
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* User info + logout */}
+      <div className="flex items-center gap-3 px-4 py-4">
+        <Avatar className="h-10 w-10 ring-2 ring-primary/20">
+          <AvatarImage src={profile.avatar_url ?? undefined} />
+          <AvatarFallback className="bg-primary/10 text-primary font-bold">
+            {avatarInitials}
+          </AvatarFallback>
+        </Avatar>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold">
+            {profile.full_name ?? `@${profile.username}`}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            @{profile.username}
+          </p>
+        </div>
+        <form action={signOut}>
+          <Button
+            id="logout-btn"
+            type="submit"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
+            aria-label="Sign out"
+          >
+            <LogOut className="h-4 w-4" />
+          </Button>
+        </form>
+      </div>
+
+      <Separator />
+
+      {/* Add Friend */}
+      <div className="px-4 py-3">
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+          Find friends
+        </p>
+        <AddFriendForm />
+      </div>
+
+      <Separator />
+
+      {/* Incoming Requests */}
+      <div className="px-4 py-3">
+        <div className="mb-2 flex items-center justify-between">
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+            Requests
+          </p>
+          {friendRequests.length > 0 && (
+            <Badge
+              variant="secondary"
+              className="h-4 min-w-4 rounded-full px-1 text-[10px] leading-none"
+            >
+              {friendRequests.length}
+            </Badge>
+          )}
+        </div>
+        <FriendRequestList
+          requests={friendRequests}
+          onRequestHandled={onRequestHandled}
+        />
+      </div>
+
+      <Separator />
+
+      {/* Chats */}
+      <div className="flex min-h-0 flex-1 flex-col px-2 py-3">
+        <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+          Chats
+        </p>
+        <ScrollArea className="flex-1">
+          <ChatList chats={chats} currentUserId={profile.id} />
+        </ScrollArea>
+      </div>
+    </div>
+  )
+}
+
+// ── Main shell ─────────────────────────────────────────────────────────────────
 
 export default function DashboardShell({
   profile,
@@ -54,18 +154,17 @@ export default function DashboardShell({
     .toUpperCase()
     .slice(0, 2)
 
-  // ── Callback for FriendRequestList to remove a handled request ──────────
   const handleRequestRemoved = useCallback((requestId: string) => {
     setFriendRequests((prev) => prev.filter((r) => r.id !== requestId))
   }, [])
 
-  // ── Real-time subscriptions ─────────────────────────────────────────────
+  // ── Realtime subscriptions ──────────────────────────────────────────────────
   useEffect(() => {
     const supabase = createClient()
 
     // 1. New incoming friend requests
     const frChannel = supabase
-      .channel('dashboard-friend-requests')
+      .channel('shell-friend-requests')
       .on(
         'postgres_changes',
         {
@@ -93,9 +192,9 @@ export default function DashboardShell({
       )
       .subscribe()
 
-    // 2. Friend request status changes (accept/reject) — remove from list
+    // 2. Friend request accepted/rejected — remove from list
     const frUpdateChannel = supabase
-      .channel('dashboard-fr-updates')
+      .channel('shell-fr-updates')
       .on(
         'postgres_changes',
         {
@@ -113,9 +212,9 @@ export default function DashboardShell({
       )
       .subscribe()
 
-    // 3. New chat_participant rows (= new chat appears)
+    // 3. New chat appears (when a request is accepted)
     const chatChannel = supabase
-      .channel('dashboard-new-chats')
+      .channel('shell-new-chats')
       .on(
         'postgres_changes',
         {
@@ -149,15 +248,17 @@ export default function DashboardShell({
             .single()
 
           if (otherProfile && chatMeta) {
-            const newChat: ChatWithDetails = {
-              ...chatMeta,
-              other_user: otherProfile,
-              last_message: null,
-              unread_count: 0,
-            }
             setChats((prev) => {
               if (prev.find((c) => c.id === chat_id)) return prev
-              return [newChat, ...prev]
+              return [
+                {
+                  ...chatMeta,
+                  other_user: otherProfile,
+                  last_message: null,
+                  unread_count: 0,
+                },
+                ...prev,
+              ]
             })
           }
         }
@@ -171,93 +272,22 @@ export default function DashboardShell({
     }
   }, [profile.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Sidebar content ─────────────────────────────────────────────────────
-  const SidebarContent = () => (
-    <div className="flex h-full flex-col">
-      {/* User info + logout */}
-      <div className="flex items-center gap-3 px-4 py-4">
-        <Avatar className="h-10 w-10 ring-2 ring-primary/20">
-          <AvatarImage src={profile.avatar_url ?? undefined} />
-          <AvatarFallback className="bg-primary/10 text-primary font-bold">
-            {avatarInitials}
-          </AvatarFallback>
-        </Avatar>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-sidebar-foreground">
-            {profile.full_name ?? `@${profile.username}`}
-          </p>
-          <p className="truncate text-xs text-muted-foreground">
-            @{profile.username}
-          </p>
-        </div>
-        {/* Logout */}
-        <form action={signOut}>
-          <Button
-            id="logout-btn"
-            type="submit"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
-            aria-label="Sign out"
-          >
-            <LogOut className="h-4 w-4" />
-          </Button>
-        </form>
-      </div>
-
-      <Separator className="bg-sidebar-border" />
-
-      {/* Add Friend */}
-      <div className="px-4 py-3">
-        <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-          Find friends
-        </p>
-        <AddFriendForm />
-      </div>
-
-      <Separator className="bg-sidebar-border" />
-
-      {/* Incoming Requests */}
-      <div className="px-4 py-3">
-        <div className="mb-2 flex items-center justify-between">
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-            Requests
-          </p>
-          {friendRequests.length > 0 && (
-            <Badge
-              variant="secondary"
-              className="h-4 min-w-4 rounded-full px-1 text-[10px] leading-none"
-            >
-              {friendRequests.length}
-            </Badge>
-          )}
-        </div>
-        <FriendRequestList
-          requests={friendRequests}
-          onRequestHandled={handleRequestRemoved}
-        />
-      </div>
-
-      <Separator className="bg-sidebar-border" />
-
-      {/* Chats */}
-      <div className="flex min-h-0 flex-1 flex-col px-2 py-3">
-        <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-          Chats
-        </p>
-        <ChatList chats={chats} currentUserId={profile.id} />
-      </div>
-    </div>
-  )
+  const sidebarProps = {
+    profile,
+    avatarInitials,
+    friendRequests,
+    chats,
+    onRequestHandled: handleRequestRemoved,
+  }
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {/* Desktop sidebar */}
-      <aside className="hidden w-72 shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex">
-        <SidebarContent />
+      {/* ── Desktop sidebar ──────────────────────────────────────────────────── */}
+      <aside className="hidden w-72 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
+        {renderSidebar(sidebarProps)}
       </aside>
 
-      {/* Mobile drawer */}
+      {/* ── Mobile drawer ────────────────────────────────────────────────────── */}
       <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
         <SheetContent
           side="left"
@@ -266,13 +296,14 @@ export default function DashboardShell({
           <SheetHeader className="sr-only">
             <SheetTitle>PrivyChat Menu</SheetTitle>
           </SheetHeader>
-          <SidebarContent />
+          {/* Inline JSX — NOT a component definition, avoids Portal crash */}
+          {renderSidebar(sidebarProps)}
         </SheetContent>
       </Sheet>
 
-      {/* Main area */}
+      {/* ── Main area ────────────────────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile top bar */}
+        {/* Mobile top bar — hidden when inside a chat */}
         {!isInChat && (
           <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:hidden">
             <Button
@@ -290,12 +321,11 @@ export default function DashboardShell({
               <span className="font-bold tracking-tight">PrivyChat</span>
             </div>
             {friendRequests.length > 0 && (
-              <Bell className="ml-auto h-5 w-5 text-primary" />
+              <Bell className="ml-auto h-5 w-5 text-primary animate-pulse" />
             )}
           </header>
         )}
 
-        {/* Page content */}
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {children ?? <EmptyState />}
         </main>
@@ -306,16 +336,14 @@ export default function DashboardShell({
 
 function EmptyState() {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center p-8">
+    <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
       <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-primary/10">
         <MessageSquareText className="h-9 w-9 text-primary" />
       </div>
       <div>
-        <h2 className="text-xl font-bold text-foreground">
-          Select a conversation
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground max-w-xs">
-          Choose a chat from the sidebar, or add a friend to get started.
+        <h2 className="text-xl font-bold">Select a conversation</h2>
+        <p className="mt-1 max-w-xs text-sm text-muted-foreground">
+          Pick a chat from the sidebar, or add a friend to get started.
         </p>
       </div>
     </div>

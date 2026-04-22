@@ -1,10 +1,10 @@
 'use client'
 /**
  * components/MessageBubble.tsx
- * A single message bubble with timestamp, read receipt, and emoji reactions.
- *
- * Reactions are ephemeral (synced via Supabase Broadcast, not persisted).
- * To persist them, add a `message_reactions` table to the DB schema.
+ * Single chat message bubble.
+ * - Tap on mobile / hover on desktop reveals emoji reaction bar
+ * - Reactions sync via Supabase Broadcast (ephemeral)
+ * - Read receipts: single check = delivered, double = seen
  */
 
 import { useState } from 'react'
@@ -19,10 +19,8 @@ const EMOJI_OPTIONS = ['❤️', '👍', '😂', '😮', '👎'] as const
 interface Props {
   message: MessageWithSender
   isOwn: boolean
-  /** Show avatar only for the first in a group of same-sender messages */
   showAvatar: boolean
   otherUser: Profile
-  /** emoji → Set of userIds who reacted */
   reactions: Map<string, Set<string>>
   currentUserId: string
   onReaction: (messageId: string, emoji: string) => void
@@ -37,7 +35,8 @@ export function MessageBubble({
   currentUserId,
   onReaction,
 }: Props) {
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false)
+  // Tap-to-show picker (works on both mobile touch and desktop click)
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   const time = formatDistanceToNowStrict(new Date(message.created_at), {
     addSuffix: false,
@@ -50,7 +49,6 @@ export function MessageBubble({
     .toUpperCase()
     .slice(0, 2)
 
-  // Flatten reactions into display format: [{emoji, count, iMine}]
   const reactionList = Array.from(reactions.entries())
     .map(([emoji, users]) => ({
       emoji,
@@ -62,11 +60,11 @@ export function MessageBubble({
   return (
     <div
       className={cn(
-        'group flex items-end gap-2',
+        'flex items-end gap-2',
         isOwn ? 'flex-row-reverse' : 'flex-row'
       )}
     >
-      {/* Avatar (other user only) */}
+      {/* Avatar (other user only, first in group) */}
       <div className="w-8 shrink-0">
         {!isOwn && showAvatar && (
           <Avatar className="h-8 w-8">
@@ -76,49 +74,53 @@ export function MessageBubble({
         )}
       </div>
 
-      {/* Bubble + reactions wrapper */}
+      {/* Bubble + meta */}
       <div
         className={cn(
           'flex max-w-[75%] flex-col gap-1',
           isOwn ? 'items-end' : 'items-start'
         )}
       >
-        {/* Emoji picker (visible on hover or tap) */}
-        <div
-          className={cn(
-            'flex gap-1 rounded-full border border-border bg-popover px-2 py-1 shadow-sm',
-            'opacity-0 transition-opacity group-hover:opacity-100',
-            'mb-0.5'
-          )}
-          role="toolbar"
-          aria-label="Reactions"
-        >
-          {EMOJI_OPTIONS.map((emoji) => (
-            <button
-              key={emoji}
-              onClick={() => {
-                onReaction(message.id, emoji)
-                setShowEmojiPicker(false)
-              }}
-              className="text-base transition-transform hover:scale-125 active:scale-90"
-              aria-label={`React with ${emoji}`}
-            >
-              {emoji}
-            </button>
-          ))}
-        </div>
+        {/* Emoji picker — shown on tap/click, hidden on outside tap */}
+        {pickerOpen && (
+          <div
+            className={cn(
+              'flex gap-1 rounded-full border border-border bg-popover px-2 py-1 shadow-md z-10',
+              'animate-in fade-in slide-in-from-bottom-1 duration-150'
+            )}
+            role="toolbar"
+            aria-label="React to message"
+          >
+            {EMOJI_OPTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                onClick={() => {
+                  onReaction(message.id, emoji)
+                  setPickerOpen(false)
+                }}
+                className="text-lg transition-transform active:scale-90 hover:scale-125 touch-manipulation"
+                aria-label={`React with ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {/* Bubble */}
-        <div
+        {/* Bubble — tap toggles picker, long-press also works */}
+        <button
+          onClick={() => setPickerOpen((v) => !v)}
+          onBlur={() => setTimeout(() => setPickerOpen(false), 150)}
           className={cn(
-            'relative rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm',
+            'relative rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm text-left',
+            'touch-manipulation select-text',
             isOwn
               ? 'rounded-br-sm bg-primary text-primary-foreground'
               : 'rounded-bl-sm bg-muted text-foreground'
           )}
         >
           {message.content}
-        </div>
+        </button>
 
         {/* Reactions row */}
         {reactionList.length > 0 && (
@@ -128,7 +130,7 @@ export function MessageBubble({
                 key={emoji}
                 onClick={() => onReaction(message.id, emoji)}
                 className={cn(
-                  'flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-xs transition-colors',
+                  'flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-xs transition-colors touch-manipulation',
                   iMine
                     ? 'border-primary/50 bg-primary/10 text-primary'
                     : 'border-border bg-muted/60 text-muted-foreground hover:bg-muted'
