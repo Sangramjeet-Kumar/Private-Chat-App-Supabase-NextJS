@@ -19,6 +19,7 @@ import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { createClient } from '@/lib/supabase/client'
+import { connectPrivateRealtime, isUuid, subscribeRealtime } from '@/lib/supabase/realtime'
 import { signOut } from '@/app/actions/auth'
 import AddFriendForm from '@/components/AddFriendForm'
 import FriendRequestList from '@/components/FriendRequestList'
@@ -77,106 +78,105 @@ export default function DashboardShell({
   useEffect(() => {
     const supabase = createClient()
 
-    const frChannel = supabase
-      .channel('shell-friend-requests')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'friend_requests',
-          filter: `receiver_id=eq.${profile.id}`,
-        },
-        async (payload) => {
-          const newReq = payload.new as FriendRequestWithProfile
-          if (newReq.status !== 'pending') return
-          const { data: sender } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', newReq.sender_id)
-            .single<Profile>()
+    const requestsTopic = `shell-friend-requests:${profile.id}`
+    const updatesTopic = `shell-fr-updates:${profile.id}`
+    const chatsTopic = `shell-new-chats:${profile.id}`
+    return connectPrivateRealtime(supabase, profile.id, [requestsTopic, updatesTopic, chatsTopic], (open, isActive) => {
+      const frChannel = open(requestsTopic)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'friend_requests',
+            filter: `receiver_id=eq.${profile.id}`,
+          },
+          async (payload) => {
+            const newReq = payload.new as FriendRequestWithProfile
+            if (!isActive() || newReq.receiver_id !== profile.id || newReq.status !== 'pending' ||
+                !isUuid(newReq.id) || !isUuid(newReq.sender_id)) return
+            const { data: sender } = await supabase
+              .from('profiles')
+              .select('*')
+              .eq('id', newReq.sender_id)
+              .single<Profile>()
 
-          if (sender) {
-            setFriendRequests((prev) => {
-              if (prev.some((r) => r.id === newReq.id)) return prev
-              return [{ ...newReq, sender, receiver: profile }, ...prev]
-            })
+            if (isActive() && sender) {
+              setFriendRequests((prev) => {
+                if (prev.some((r) => r.id === newReq.id)) return prev
+                return [{ ...newReq, sender, receiver: profile }, ...prev]
+              })
+            }
           }
-        }
-      )
-      .subscribe()
+        )
+      subscribeRealtime(frChannel)
 
-    const frUpdateChannel = supabase
-      .channel('shell-fr-updates')
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'friend_requests',
-          filter: `receiver_id=eq.${profile.id}`,
-        },
-        (payload) => {
-          const updated = payload.new as { id: string; status: string }
-          if (updated.status !== 'pending') {
-            setFriendRequests((prev) => prev.filter((r) => r.id !== updated.id))
+      const frUpdateChannel = open(updatesTopic)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'friend_requests',
+            filter: `receiver_id=eq.${profile.id}`,
+          },
+          (payload) => {
+            const updated = payload.new as { id: string; receiver_id: string; status: string }
+            if (isActive() && updated.receiver_id === profile.id && isUuid(updated.id) &&
+                (updated.status === 'accepted' || updated.status === 'rejected')) {
+              setFriendRequests((prev) => prev.filter((r) => r.id !== updated.id))
+            }
           }
-        }
-      )
-      .subscribe()
+        )
+      subscribeRealtime(frUpdateChannel)
 
-    const chatChannel = supabase
-      .channel('shell-new-chats')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'chat_participants',
-          filter: `user_id=eq.${profile.id}`,
-        },
-        async (payload) => {
-          const { chat_id } = payload.new as { chat_id: string; user_id: string }
+      const chatChannel = open(chatsTopic)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'chat_participants',
+            filter: `user_id=eq.${profile.id}`,
+          },
+          async (payload) => {
+            const { chat_id, user_id } = payload.new as { chat_id: string; user_id: string }
+            if (!isActive() || user_id !== profile.id || !isUuid(chat_id)) return
 
-          const { data: otherRows } = await supabase
-            .from('chat_participants')
-            .select('user_id')
-            .eq('chat_id', chat_id)
-            .neq('user_id', profile.id)
+            const { data: otherRows } = await supabase
+              .from('chat_participants')
+              .select('user_id')
+              .eq('chat_id', chat_id)
+              .neq('user_id', profile.id)
 
-          const otherId = otherRows?.[0]?.user_id
-          if (!otherId) return
+            const otherId = otherRows?.[0]?.user_id
+            if (!isActive() || !isUuid(otherId)) return
 
-          const { data: otherProfile } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', otherId)
-            .single<Profile>()
+            const { data: otherProfile } = await supabase
+              .from('profiles')
+              .select('*')
+              .eq('id', otherId)
+              .single<Profile>()
 
-          const { data: chatMeta } = await supabase
-            .from('chats')
-            .select('id, created_at')
-            .eq('id', chat_id)
-            .single()
+            const { data: chatMeta } = await supabase
+              .from('chats')
+              .select('id, created_at')
+              .eq('id', chat_id)
+              .single()
 
-          if (otherProfile && chatMeta) {
-            setChats((prev) => {
-              if (prev.find((c) => c.id === chat_id)) return prev
-              return [
-                { ...chatMeta, other_user: otherProfile, last_message: null, unread_count: 0 },
-                ...prev,
-              ]
-            })
+            if (isActive() && otherProfile && chatMeta) {
+              setChats((prev) => {
+                if (prev.find((c) => c.id === chat_id)) return prev
+                return [
+                  { ...chatMeta, other_user: otherProfile, last_message: null, unread_count: 0 },
+                  ...prev,
+                ]
+              })
+            }
           }
-        }
-      )
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(frChannel)
-      supabase.removeChannel(frUpdateChannel)
-      supabase.removeChannel(chatChannel)
-    }
+        )
+      subscribeRealtime(chatChannel)
+    })
   }, [profile.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Render ──────────────────────────────────────────────────────────────

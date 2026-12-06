@@ -15,6 +15,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { createClient } from '@/lib/supabase/client'
+import { connectPrivateRealtime, isUuid, subscribeRealtime } from '@/lib/supabase/realtime'
 import { cn } from '@/lib/utils'
 import type { ChatWithDetails, Message } from '@/lib/types'
 
@@ -35,50 +36,45 @@ export default function ChatList({ chats: initial, currentUserId }: Props) {
   // ── Real-time: listen for new messages across all my chats ────────────────
   useEffect(() => {
     const supabase = createClient()
-    const chatIds = chats.map((c) => c.id)
-    if (!chatIds.length) return
+    const topic = `chat-list-messages:${currentUserId}`
+    return connectPrivateRealtime(supabase, currentUserId, [topic], (open, isActive) => {
+      const channel = open(topic)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'messages',
+          },
+          (payload) => {
+            const msg = payload.new as Message
+            if (!isActive() || !isUuid(msg.chat_id) || !isUuid(msg.id) ||
+                typeof msg.content !== 'string' || typeof msg.created_at !== 'string') return
 
-    const channel = supabase
-      .channel('chat-list-messages')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'messages',
-          // filter: `chat_id=in.(${chatIds.join(',')})`, // Supabase filter syntax
-        },
-        (payload) => {
-          const msg = payload.new as Message
-          if (!chatIds.includes(msg.chat_id)) return
-
-          setChats((prev) =>
-            prev
-              .map((c) => {
-                if (c.id !== msg.chat_id) return c
-                return {
-                  ...c,
-                  last_message: msg,
-                  unread_count:
-                    msg.sender_id !== currentUserId
-                      ? c.unread_count + 1
-                      : c.unread_count,
-                }
-              })
-              .sort((a, b) => {
-                const aT = a.last_message?.created_at ?? a.created_at
-                const bT = b.last_message?.created_at ?? b.created_at
-                return new Date(bT).getTime() - new Date(aT).getTime()
-              })
-          )
-        }
-      )
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(channel)
-    }
-  }, [chats.length, currentUserId]) // eslint-disable-line react-hooks/exhaustive-deps
+            setChats((prev) =>
+              prev
+                .map((c) => {
+                  if (c.id !== msg.chat_id || c.last_message?.id === msg.id) return c
+                  return {
+                    ...c,
+                    last_message: msg,
+                    unread_count:
+                      msg.sender_id !== currentUserId
+                        ? c.unread_count + 1
+                        : c.unread_count,
+                  }
+                })
+                .sort((a, b) => {
+                  const aT = a.last_message?.created_at ?? a.created_at
+                  const bT = b.last_message?.created_at ?? b.created_at
+                  return new Date(bT).getTime() - new Date(aT).getTime()
+                })
+            )
+          }
+        )
+      subscribeRealtime(channel)
+    })
+  }, [currentUserId])
 
   // Sync with server-passed prop when it changes (e.g., new chat accepted)
   useEffect(() => {

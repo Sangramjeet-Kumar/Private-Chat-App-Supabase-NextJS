@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>PrivyChat Realtime authorization test</title>
+<script src="../../node_modules/@supabase/supabase-js/dist/umd/supabase.js"></script>
+<h1>PrivyChat Realtime authorization test</h1>
+<form autocomplete="off">
+  <p><label>Supabase project URL <input name="url" type="url" required></label></p>
+  <p><label>Public client key <input name="key" type="password" required></label></p>
+  <p><label>Private topic <input name="topic" placeholder="chat:CHAT_UUID:PUBLISHER_UUID" required></label></p>
+  <p><label>Test account email <input name="email" type="email" required></label></p>
+  <p><label>Test account password <input name="password" type="password" required></label></p>
+  <p><label>Expected result
+    <select name="expected">
+      <option value="member">Private join allowed for participant</option>
+      <option value="nonmember">Private join denied for non-member</option>
+      <option value="public">Public join denied for participant</option>
+    </select>
+  </label></p>
+  <button>Test channel join</button>
+</form>
+<p id="result" role="status"></p>
+<script>
+  const form = document.querySelector('form')
+  const result = document.querySelector('#result')
+
+  function isPublicKey(key) {
+    if (key.startsWith('sb_publishable_')) return true
+    try {
+      const payload = key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+      return JSON.parse(atob(payload)).role === 'anon'
+    } catch {
+      return false
+    }
+  }
+
+  function join(channel) {
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => resolve('timeout'), 15000)
+      channel.subscribe((status, error) => {
+        if (status === 'SUBSCRIBED') {
+          clearTimeout(timeout)
+          resolve('joined')
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          clearTimeout(timeout)
+          const denied = /unauth|forbidden|permission|denied|private.?only|private channel|public.*disabled/i
+            .test(error?.message ?? '')
+          resolve(denied ? 'denied' : 'inconclusive')
+        }
+      })
+    })
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const values = new FormData(form)
+    form.elements.password.value = ''
+    const button = form.querySelector('button')
+    button.disabled = true
+    result.textContent = 'Testing channel join…'
+    let client
+    let channel
+    try {
+      const key = values.get('key').trim()
+      const url = new URL(values.get('url'))
+      if (!isPublicKey(key) || url.protocol !== 'https:') {
+        result.textContent = 'Enter an HTTPS project URL and its publishable or anon key.'
+        return
+      }
+      client = window.supabase.createClient(url.origin, key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      })
+      const { error } = await client.auth.signInWithPassword({
+        email: values.get('email'),
+        password: values.get('password'),
+      })
+      if (error) {
+        result.textContent = 'Sign-in failed. Check the dedicated test account.'
+        return
+      }
+      await client.realtime.setAuth()
+      const expected = values.get('expected')
+      channel = client.channel(values.get('topic').trim(), { config: { private: expected !== 'public' } })
+      const outcome = await join(channel)
+      if (outcome === (expected === 'member' ? 'joined' : 'denied')) {
+        result.textContent = 'PASS. The channel join matched the expected authorization result.'
+      } else if (outcome === 'joined' || outcome === 'denied') {
+        result.textContent = 'FAIL. The channel join did not match the expected authorization result.'
+      } else {
+        result.textContent = 'Inconclusive. Check the connection and Realtime settings.'
+      }
+    } catch {
+      result.textContent = 'Could not run the test. Check the project configuration and local dependencies.'
+    } finally {
+      await Promise.allSettled([
+        channel && client.removeChannel(channel),
+        client && client.auth.signOut({ scope: 'local' }),
+      ])
+      button.disabled = false
+    }
+  })
+</script>
+</html>

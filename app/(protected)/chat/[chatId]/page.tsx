@@ -51,6 +51,7 @@ export default async function ChatPage({
 
   return (
     <ChatWindow
+      key={chatId}
       chatId={chatId}
       currentUser={currentProfile}
       otherUser={otherUser}

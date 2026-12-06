@@ -11,10 +11,9 @@ import { useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { Check, CheckCheck } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { emojiOptions } from '@/lib/supabase/realtime'
 import { cn } from '@/lib/utils'
 import type { MessageWithSender, Profile } from '@/lib/types'
-
-const EMOJI_OPTIONS = ['❤️', '👍', '😂', '😮', '👎'] as const
 
 interface Props {
   message: MessageWithSender
@@ -91,7 +90,7 @@ export function MessageBubble({
             role="toolbar"
             aria-label="React to message"
           >
-            {EMOJI_OPTIONS.map((emoji) => (
+            {emojiOptions.map((emoji) => (
               <button
                 key={emoji}
                 onClick={() => {

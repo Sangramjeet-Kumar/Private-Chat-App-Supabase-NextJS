@@ -13,13 +13,13 @@
  *  - Mobile-first layout with back button
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Send } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { createClient } from '@/lib/supabase/client'
+import { connectPrivateRealtime, emojiOptions, isUuid, subscribeRealtime } from '@/lib/supabase/realtime'
 import { cn } from '@/lib/utils'
 import { MessageBubble } from '@/components/MessageBubble'
 import { TypingIndicator } from '@/components/TypingIndicator'
@@ -62,7 +62,8 @@ export default function ChatWindow({
   // ── Refs ─────────────────────────────────────────────────────────────────
   const bottomRef = useRef<HTMLDivElement>(null)
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const outgoingTypingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const incomingTypingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const otherUserInitials = (otherUser.full_name ?? otherUser.username)
@@ -79,11 +80,11 @@ export default function ChatWindow({
 
   useEffect(() => {
     scrollToBottom('instant')
-  }, []) // on mount
+  }, [scrollToBottom])
 
   useEffect(() => {
     scrollToBottom()
-  }, [messages.length, isOtherTyping]) // on new messages / typing
+  }, [messages.length, isOtherTyping, scrollToBottom])
 
   // ── Mark messages as seen ─────────────────────────────────────────────────
   const markSeen = useCallback(
@@ -107,144 +108,149 @@ export default function ChatWindow({
     markSeen(unseen)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Real-time subscription ────────────────────────────────────────────────
+  const receiveReaction = useEffectEvent((payload: unknown) => {
+    if (!payload || typeof payload !== 'object' ||
+        !('messageId' in payload) || !('emoji' in payload) || !('action' in payload)) return
+    const { messageId, emoji, action } = payload
+    if (!isUuid(messageId) || !messages.some((message) => message.id === messageId) ||
+        typeof emoji !== 'string' || !emojiOptions.some((allowed) => allowed === emoji) ||
+        (action !== 'add' && action !== 'remove')) return
+
+    setReactions((prev) => {
+      const next = new Map(prev)
+      const msgMap = new Map(next.get(messageId) ?? [])
+      const users = new Set(msgMap.get(emoji) ?? [])
+      if (action === 'add') users.add(otherUser.id)
+      else users.delete(otherUser.id)
+      if (users.size) msgMap.set(emoji, users)
+      else msgMap.delete(emoji)
+      if (msgMap.size) next.set(messageId, msgMap)
+      else next.delete(messageId)
+      return next
+    })
+  })
+
+  // Each participant can publish only on their own topic. The sender of an
+  // incoming event is the peer named in its topic, independent of its payload.
   useEffect(() => {
     const sb = supabaseRef.current
-    const channel = sb.channel(`chat:${chatId}`, {
-      config: {
-        presence: { key: currentUser.id },
-        broadcast: { self: false, ack: false },
-      },
-    })
+    const ownTopic = `chat:${chatId}:${currentUser.id}`
+    const peerTopic = `chat:${chatId}:${otherUser.id}`
+    const disconnect = connectPrivateRealtime(sb, currentUser.id, [ownTopic, peerTopic], (open, isActive) => {
+      const channel = open(ownTopic, { presence: { enabled: true } })
+      const peerChannel = open(peerTopic)
 
-    channelRef.current = channel
+      // 1. New messages (postgres_changes)
+      channel.on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `chat_id=eq.${chatId}`,
+        },
+        async (payload) => {
+          const raw = payload.new as Message
+          if (!isActive() || raw.chat_id !== chatId || !isUuid(raw.id) ||
+              (raw.sender_id !== currentUser.id && raw.sender_id !== otherUser.id) ||
+              typeof raw.content !== 'string' || typeof raw.created_at !== 'string') return
 
-    // 1. New messages (postgres_changes)
-    channel.on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'messages',
-        filter: `chat_id=eq.${chatId}`,
-      },
-      async (payload) => {
-        const raw = payload.new as Message
+          // Attach sender profile
+          let sender: Profile = otherUser
+          if (raw.sender_id === currentUser.id) sender = currentUser
 
-        // Attach sender profile
-        let sender: Profile = otherUser
-        if (raw.sender_id === currentUser.id) sender = currentUser
+          const msg: MessageWithSender = { ...raw, sender }
 
-        const msg: MessageWithSender = { ...raw, sender }
+          setMessages((prev) => {
+            // De-duplicate: skip if real id exists, OR replace optimistic temp message
+            if (prev.some((m) => m.id === msg.id)) return prev
+            // Remove any temp message with same content from same sender (optimistic)
+            const withoutOptimistic = prev.filter(
+              (m) => !(m.id.startsWith('temp-') && m.sender_id === msg.sender_id && m.content === msg.content)
+            )
+            return [...withoutOptimistic, msg]
+          })
 
-        setMessages((prev) => {
-          // De-duplicate: skip if real id exists, OR replace optimistic temp message
-          if (prev.some((m) => m.id === msg.id)) return prev
-          // Remove any temp message with same content from same sender (optimistic)
-          const withoutOptimistic = prev.filter(
-            (m) => !(m.id.startsWith('temp-') && m.sender_id === msg.sender_id && m.content === msg.content)
-          )
-          return [...withoutOptimistic, msg]
-        })
-
-        // Mark as seen if from other user
-        if (raw.sender_id !== currentUser.id) {
-          await markSeen([raw.id])
+          // Mark as seen if from other user
+          if (raw.sender_id !== currentUser.id) {
+            await markSeen([raw.id])
+          }
         }
-      }
-    )
+      )
 
-    // 2. Seen_at updates (to show double-check on our messages)
-    channel.on(
-      'postgres_changes',
-      {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'messages',
-        filter: `chat_id=eq.${chatId}`,
-      },
-      (payload) => {
-        const updated = payload.new as Message
-        if (updated.seen_at) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === updated.id ? { ...m, seen_at: updated.seen_at } : m))
-          )
+      // 2. Seen_at updates (to show double-check on our messages)
+      channel.on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `chat_id=eq.${chatId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Message
+          if (isActive() && updated.chat_id === chatId && isUuid(updated.id) &&
+              typeof updated.seen_at === 'string') {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === updated.id ? { ...m, seen_at: updated.seen_at } : m))
+            )
+          }
         }
-      }
-    )
+      )
 
-    // 3. Typing broadcast
-    channel.on('broadcast', { event: 'typing' }, ({ payload }) => {
-      if (payload.userId === currentUser.id) return
-      setIsOtherTyping(payload.isTyping as boolean)
-      if (payload.isTyping) {
-        // Auto-clear after 3s in case stop event is missed
-        if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
-        typingTimeoutRef.current = setTimeout(() => setIsOtherTyping(false), 3000)
-      }
-    })
+      // 3. Typing broadcast
+      peerChannel.on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (!isActive() || typeof payload?.isTyping !== 'boolean') return
+        if (incomingTypingTimeout.current) clearTimeout(incomingTypingTimeout.current)
+        setIsOtherTyping(payload.isTyping)
+        if (payload.isTyping) {
+          incomingTypingTimeout.current = setTimeout(() => setIsOtherTyping(false), 3000)
+        }
+      })
+      peerChannel.on('broadcast', { event: 'reaction' }, ({ payload }) => {
+        if (isActive()) receiveReaction(payload)
+      })
+      peerChannel.on('presence', { event: 'sync' }, () => {
+        if (isActive()) setIsOtherOnline(Object.values(peerChannel.presenceState()).some((entries) => entries.length > 0))
+      })
 
-    // 4. Reaction broadcast
-    channel.on('broadcast', { event: 'reaction' }, ({ payload }) => {
-      const { messageId, emoji, userId, action } = payload as {
-        messageId: string
-        emoji: string
-        userId: string
-        action: 'add' | 'remove'
-      }
-      setReactions((prev) => {
-        const next = new Map(prev)
-        const msgMap = new Map(next.get(messageId) ?? [])
-        const users = new Set(msgMap.get(emoji) ?? [])
-        if (action === 'add') users.add(userId)
-        else users.delete(userId)
-        msgMap.set(emoji, users)
-        next.set(messageId, msgMap)
-        return next
+      subscribeRealtime(peerChannel, (status) => {
+        if (isActive() && status !== 'SUBSCRIBED') {
+          setIsOtherOnline(false)
+          setIsOtherTyping(false)
+        }
+      })
+      subscribeRealtime(channel, (status) => {
+        if (!isActive()) return
+        channelRef.current = status === 'SUBSCRIBED' ? channel : null
+        if (status === 'SUBSCRIBED') {
+          void channel.track({}).then((result) => {
+            if (isActive() && result !== 'ok') console.warn('Could not publish Realtime presence.', result)
+          }).catch(() => {
+            if (isActive()) console.warn('Could not publish Realtime presence.')
+          })
+        }
       })
     })
 
-    // 5. Presence
-    channel.on('presence', { event: 'sync' }, () => {
-      const state = channel.presenceState<{ user_id: string }>()
-      const online = Object.values(state)
-        .flat()
-        .some((p) => p.user_id === otherUser.id)
-      setIsOtherOnline(online)
-    })
-
-    channel.on('presence', { event: 'join' }, ({ key }) => {
-      if (key === otherUser.id) setIsOtherOnline(true)
-    })
-
-    channel.on('presence', { event: 'leave' }, ({ key }) => {
-      if (key === otherUser.id) setIsOtherOnline(false)
-    })
-
-    // Subscribe + track own presence
-    channel.subscribe(async (status) => {
-      if (status === 'SUBSCRIBED') {
-        await channel.track({ user_id: currentUser.id })
-      }
-    })
-
     return () => {
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
-      sb.removeChannel(channel)
+      if (outgoingTypingTimeout.current) clearTimeout(outgoingTypingTimeout.current)
+      if (incomingTypingTimeout.current) clearTimeout(incomingTypingTimeout.current)
       channelRef.current = null
+      disconnect()
     }
   }, [chatId, currentUser.id, otherUser.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Typing broadcast ───────────────────────────────────────────────────────
   const sendTypingEvent = useCallback(
     (isTyping: boolean) => {
-      channelRef.current?.send({
+      void channelRef.current?.send({
         type: 'broadcast',
         event: 'typing',
-        payload: { userId: currentUser.id, isTyping },
-      })
+        payload: { isTyping },
+      }).catch(() => console.warn('Could not send typing status.'))
     },
-    [currentUser.id]
+    []
   )
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -256,8 +262,8 @@ export default function ChatWindow({
 
     // Send typing start; debounce stop
     sendTypingEvent(true)
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
-    typingTimeoutRef.current = setTimeout(() => sendTypingEvent(false), 2000)
+    if (outgoingTypingTimeout.current) clearTimeout(outgoingTypingTimeout.current)
+    outgoingTypingTimeout.current = setTimeout(() => sendTypingEvent(false), 2000)
   }
 
   // ── Send message ──────────────────────────────────────────────────────────
@@ -315,6 +321,7 @@ export default function ChatWindow({
   // ── Reaction handler ──────────────────────────────────────────────────────
   const handleReaction = useCallback(
     (messageId: string, emoji: string) => {
+      if (!isUuid(messageId)) return
       // Update local state
       setReactions((prev) => {
         const next = new Map(prev)
@@ -329,16 +336,15 @@ export default function ChatWindow({
       })
 
       // Broadcast to other user
-      channelRef.current?.send({
+      void channelRef.current?.send({
         type: 'broadcast',
         event: 'reaction',
         payload: {
           messageId,
           emoji,
-          userId: currentUser.id,
           action: reactions.get(messageId)?.get(emoji)?.has(currentUser.id) ? 'remove' : 'add',
         },
-      })
+      }).catch(() => console.warn('Could not send a reaction.'))
     },
     [currentUser.id, reactions]
   )
