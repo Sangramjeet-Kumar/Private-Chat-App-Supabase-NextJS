@@ -30,7 +30,7 @@ export default function FriendRequestList({ requests, onRequestHandled }: Props)
   const handleAccept = async (req: FriendRequestWithProfile) => {
     setLoadingId(req.id)
     try {
-      const result = await acceptFriendRequest(req.id, req.sender_id)
+      const result = await acceptFriendRequest(req.id)
       if (result.success) {
         onRequestHandled(req.id)
         toast.success(`Now chatting with @${req.sender.username}!`)

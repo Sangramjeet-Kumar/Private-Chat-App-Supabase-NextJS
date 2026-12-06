@@ -24,12 +24,10 @@ export default function LoginForm() {
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [successMessage, setSuccessMessage] = useState<string | null>(null)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
-    setSuccessMessage(null)
 
     if (!email.trim() || !password.trim()) {
       setError('Please enter your email and password.')
@@ -68,9 +66,6 @@ export default function LoginForm() {
           setError(signUpError.message)
           return
         }
-        setSuccessMessage(
-          'Account created! Check your email to confirm, then sign in.'
-        )
         setMode('signin')
       }
     } finally {
@@ -94,13 +89,6 @@ export default function LoginForm() {
           </p>
         </div>
       </div>
-
-      {/* Success banner */}
-      {successMessage && (
-        <div className="mb-4 rounded-lg bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400 border border-emerald-500/20">
-          {successMessage}
-        </div>
-      )}
 
       {/* Form */}
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">

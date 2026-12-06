@@ -33,6 +33,16 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
+# Private database exports and local credential files
+/.db-private/
+*.pgdump
+*.pgbackup
+/.pgpass
+/.pg_service.conf
+/pgpass.conf
+*.private.key
+*.encryption.key
+
 # vercel
 .vercel
 

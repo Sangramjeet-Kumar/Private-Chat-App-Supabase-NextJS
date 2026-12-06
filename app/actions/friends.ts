@@ -1,16 +1,30 @@
 'use server'
 /**
  * app/actions/friends.ts
- * Server Actions for the friend request system.
- *
- * acceptFriendRequest now calls the SECURITY DEFINER RPC function
- * `accept_friend_request(request_id)` which handles the entire accept flow
- * atomically in one SQL transaction, bypassing RLS safely.
+ * Server Actions for the database-backed friend request lifecycle.
  */
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
 import type { ActionResult } from '@/lib/types'
+
+function friendRequestError(code: string | undefined, fallback: string): string {
+  switch (code) {
+    case 'PC001':
+    case '23505':
+      return 'A friend request is already pending between you.'
+    case 'PC002':
+      return 'You already have a conversation with this user.'
+    case 'PC003':
+      return 'This request has already been processed. Refresh to see its latest status.'
+    case 'PC004':
+      return 'Both users need a profile before sending a friend request.'
+    case '42501':
+      return 'You do not have permission to do that.'
+    default:
+      return fallback
+  }
+}
 
 // ─── Send a friend request by username ────────────────────────────────────────
 
@@ -22,7 +36,8 @@ export async function sendFriendRequestAction(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { success: false, error: 'Not authenticated.' }
 
-  const username = (formData.get('username') as string | null)?.trim().toLowerCase()
+  const input = formData.get('username')
+  const username = typeof input === 'string' ? input.trim().toLowerCase() : ''
   if (!username) return { success: false, error: 'Enter a username.' }
 
   // Find target profile (any authenticated user can read profiles now)
@@ -32,28 +47,16 @@ export async function sendFriendRequestAction(
     .eq('username', username)
     .maybeSingle()
 
-  if (profileErr) return { success: false, error: profileErr.message }
+  if (profileErr) return { success: false, error: 'Could not look up that username. Please try again.' }
   if (!target) return { success: false, error: `No user @${username} found.` }
   if (target.id === user.id) return { success: false, error: "You can't add yourself." }
 
-  // Check for existing request (either direction)
-  const { data: existing } = await supabase
-    .from('friend_requests')
-    .select('id, status')
-    .or(
-      `and(sender_id.eq.${user.id},receiver_id.eq.${target.id}),` +
-      `and(sender_id.eq.${target.id},receiver_id.eq.${user.id})`
-    )
-    .maybeSingle()
-
-  if (existing?.status === 'pending')  return { success: false, error: 'Request already sent.' }
-  if (existing?.status === 'accepted') return { success: false, error: 'Already friends!' }
-
   const { error } = await supabase
-    .from('friend_requests')
-    .insert({ sender_id: user.id, receiver_id: target.id })
+    .rpc('send_friend_request', { p_receiver_id: target.id })
 
-  if (error) return { success: false, error: error.message }
+  if (error) {
+    return { success: false, error: friendRequestError(error.code, 'Could not send the request. Please try again.') }
+  }
 
   revalidatePath('/dashboard')
   return { success: true, data: undefined }
@@ -62,8 +65,7 @@ export async function sendFriendRequestAction(
 // ─── Accept a friend request (via SECURITY DEFINER RPC) ──────────────────────
 
 export async function acceptFriendRequest(
-  requestId: string,
-  _senderId: string   // kept for API compatibility with FriendRequestList.tsx
+  requestId: string
 ): Promise<ActionResult<string>> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -73,10 +75,12 @@ export async function acceptFriendRequest(
   const { data: chatId, error } = await supabase
     .rpc('accept_friend_request', { p_request_id: requestId })
 
-  if (error) return { success: false, error: error.message }
+  if (error || typeof chatId !== 'string') {
+    return { success: false, error: friendRequestError(error?.code, 'Could not accept the request. Please try again.') }
+  }
 
   revalidatePath('/dashboard')
-  return { success: true, data: chatId as string }
+  return { success: true, data: chatId }
 }
 
 // ─── Reject a friend request ──────────────────────────────────────────────────
@@ -89,12 +93,11 @@ export async function rejectFriendRequest(
   if (!user) return { success: false, error: 'Not authenticated.' }
 
   const { error } = await supabase
-    .from('friend_requests')
-    .update({ status: 'rejected' })
-    .eq('id', requestId)
-    .eq('receiver_id', user.id)
+    .rpc('reject_friend_request', { p_request_id: requestId })
 
-  if (error) return { success: false, error: error.message }
+  if (error) {
+    return { success: false, error: friendRequestError(error.code, 'Could not decline the request. Please try again.') }
+  }
 
   revalidatePath('/dashboard')
   return { success: true, data: undefined }
