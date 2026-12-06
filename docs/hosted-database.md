@@ -61,6 +61,11 @@ If migration execution errors, stop and roll back if the editor transaction is s
 
 If migration execution fails, roll back any open transaction and verify the catalog before retrying. If the migration commits but a verification step fails, keep private-only enforcement enabled and prepare a forward correction. Confirm the deployed app uses the B3 topics and that all affected clients have reloaded.
 
+## Apply and verify retry-safe message sending
+
+1. In **privychat → SQL Editor**, run [the message ID migration](../supabase/migrations/20261206030000_message_send_idempotency.sql) before deploying the updated app. It adds only authenticated INSERT permission on `messages.id`. The UUID primary key, server default, and existing RLS policies remain in place.
+2. Run [the read-only verification](../supabase/audit/06_verify_message_send_idempotency.sql) and confirm every field is true. Deploy the client and test in an existing synthetic chat. A failed message offers **Retry** on its own bubble. Repeated attempts use the same UUID, and independently sent messages with identical text use different UUIDs.
+
 ### Local signup and browser smoke tests
 
 If a browser request goes to `127.0.0.1:9/auth/v1/signup`, the local app is using the loopback configuration from the repository build check. Stop the running app. In the repository root, set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local` using the hosted project's URL and public client key from Supabase **Connect**. Keep privileged keys out of those variables. Start `npm run dev` from a terminal without the loopback overrides. For `npm run start`, rebuild first with `npm run build` because Next.js embeds public environment values in the browser bundle.

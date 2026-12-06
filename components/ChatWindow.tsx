@@ -13,15 +13,17 @@
  *  - Mobile-first layout with back button
  */
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Send } from 'lucide-react'
+import { toast } from 'sonner'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 import { connectPrivateRealtime, emojiOptions, isUuid, subscribeRealtime } from '@/lib/supabase/realtime'
 import { cn } from '@/lib/utils'
 import { MessageBubble } from '@/components/MessageBubble'
+import { useMessageOutbox, useOutboxSnapshot } from '@/components/MessageOutboxProvider'
 import { TypingIndicator } from '@/components/TypingIndicator'
 import { PresenceIndicator } from '@/components/PresenceIndicator'
 import type { Message, MessageWithSender, Profile } from '@/lib/types'
@@ -37,6 +39,20 @@ interface Props {
 
 // Reactions: messageId → emoji → Set<userId>
 type ReactionsMap = Map<string, Map<string, Set<string>>>
+type ChatMessage = MessageWithSender & {
+  sendState?: 'sending' | 'queued' | 'failed'
+  failure?: string
+}
+
+function mergeConfirmedMessage(messages: MessageWithSender[], confirmed: MessageWithSender): MessageWithSender[] {
+  const existing = messages.find((message) => message.id === confirmed.id)
+
+  return existing
+    ? messages.map((message) => message.id === confirmed.id
+      ? { ...confirmed, seen_at: message.seen_at ?? confirmed.seen_at }
+      : message)
+    : [...messages, confirmed]
+}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
@@ -47,24 +63,45 @@ export default function ChatWindow({
   initialMessages,
 }: Props) {
   const router = useRouter()
+  const outbox = useMessageOutbox()
+  const { entries, confirmed, sendingId } = useOutboxSnapshot()
   // Use a ref to keep a stable Supabase client across renders
   const supabaseRef = useRef(createClient())
-  const supabase = supabaseRef.current
 
   // ── State ────────────────────────────────────────────────────────────────
-  const [messages, setMessages] = useState<MessageWithSender[]>(initialMessages)
+  const [storedMessages, setStoredMessages] = useState<MessageWithSender[]>(initialMessages)
   const [inputValue, setInputValue] = useState('')
-  const [isSending, setIsSending] = useState(false)
+  const [isQueuing, setIsQueuing] = useState(false)
   const [isOtherTyping, setIsOtherTyping] = useState(false)
   const [isOtherOnline, setIsOtherOnline] = useState(false)
   const [reactions, setReactions] = useState<ReactionsMap>(new Map())
 
   // ── Refs ─────────────────────────────────────────────────────────────────
   const bottomRef = useRef<HTMLDivElement>(null)
-  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
+  const channelRef = useRef<ReturnType<typeof supabaseRef.current.channel> | null>(null)
   const outgoingTypingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const incomingTypingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const enqueueInProgress = useRef(false)
+
+  const messages = useMemo(() => {
+    const byId = new Map<string, ChatMessage>(storedMessages.map((message) => [message.id, message]))
+    for (const message of confirmed) {
+      if (message.chat_id !== chatId) continue
+      const existing = byId.get(message.id)
+      byId.set(message.id, { ...message, sender: currentUser, seen_at: existing?.seen_at ?? message.seen_at })
+    }
+    for (const entry of entries) {
+      if (entry.chat_id !== chatId || byId.has(entry.id)) continue
+      byId.set(entry.id, {
+        ...entry,
+        sender: currentUser,
+        seen_at: null,
+        sendState: entry.failure ? 'failed' : entry.id === sendingId ? 'sending' : 'queued',
+      })
+    }
+    return [...byId.values()].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+  }, [storedMessages, confirmed, entries, chatId, currentUser, sendingId])
 
   const otherUserInitials = (otherUser.full_name ?? otherUser.username)
     .split(' ')
@@ -140,6 +177,21 @@ export default function ChatWindow({
       const channel = open(ownTopic, { presence: { enabled: true } })
       const peerChannel = open(peerTopic)
 
+      function receiveStoredMessage(raw: Message) {
+        if (!isActive() || raw.chat_id !== chatId || !isUuid(raw.id) ||
+            typeof raw.content !== 'string' || typeof raw.created_at !== 'string') return false
+        const sender = raw.sender_id === currentUser.id ? currentUser : otherUser
+        if (raw.sender_id !== sender.id) return false
+
+        setStoredMessages((prev) => mergeConfirmedMessage(prev, { ...raw, sender }))
+        if (raw.sender_id === currentUser.id) {
+          void outbox.reconcile(raw).catch(() => {
+            // A later retry can still verify persistence by UUID.
+          })
+        }
+        return true
+      }
+
       // 1. New messages (postgres_changes)
       channel.on(
         'postgres_changes',
@@ -151,28 +203,7 @@ export default function ChatWindow({
         },
         async (payload) => {
           const raw = payload.new as Message
-          if (!isActive() || raw.chat_id !== chatId || !isUuid(raw.id) ||
-              (raw.sender_id !== currentUser.id && raw.sender_id !== otherUser.id) ||
-              typeof raw.content !== 'string' || typeof raw.created_at !== 'string') return
-
-          // Attach sender profile
-          let sender: Profile = otherUser
-          if (raw.sender_id === currentUser.id) sender = currentUser
-
-          const msg: MessageWithSender = { ...raw, sender }
-
-          setMessages((prev) => {
-            // De-duplicate: skip if real id exists, OR replace optimistic temp message
-            if (prev.some((m) => m.id === msg.id)) return prev
-            // Remove any temp message with same content from same sender (optimistic)
-            const withoutOptimistic = prev.filter(
-              (m) => !(m.id.startsWith('temp-') && m.sender_id === msg.sender_id && m.content === msg.content)
-            )
-            return [...withoutOptimistic, msg]
-          })
-
-          // Mark as seen if from other user
-          if (raw.sender_id !== currentUser.id) {
+          if (receiveStoredMessage(raw) && raw.sender_id !== currentUser.id) {
             await markSeen([raw.id])
           }
         }
@@ -189,12 +220,7 @@ export default function ChatWindow({
         },
         (payload) => {
           const updated = payload.new as Message
-          if (isActive() && updated.chat_id === chatId && isUuid(updated.id) &&
-              typeof updated.seen_at === 'string') {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === updated.id ? { ...m, seen_at: updated.seen_at } : m))
-            )
-          }
+          if (typeof updated.seen_at === 'string') receiveStoredMessage(updated)
         }
       )
 
@@ -239,7 +265,7 @@ export default function ChatWindow({
       channelRef.current = null
       disconnect()
     }
-  }, [chatId, currentUser.id, otherUser.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [chatId, currentUser.id, otherUser.id, outbox]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Typing broadcast ───────────────────────────────────────────────────────
   const sendTypingEvent = useCallback(
@@ -267,49 +293,24 @@ export default function ChatWindow({
   }
 
   // ── Send message ──────────────────────────────────────────────────────────
-  const sendMessage = useCallback(async () => {
+  const sendMessage = async () => {
     const content = inputValue.trim()
-    if (!content || isSending) return
+    if (!content || enqueueInProgress.current) return
 
-    setIsSending(true)
-    setInputValue('')
-    if (textareaRef.current) textareaRef.current.style.height = 'auto'
-    sendTypingEvent(false)
-
-    // Optimistic message (temp id)
-    const tempId = `temp-${Date.now()}`
-    const optimistic: MessageWithSender = {
-      id: tempId,
-      chat_id: chatId,
-      sender_id: currentUser.id,
-      content,
-      created_at: new Date().toISOString(),
-      seen_at: null,
-      sender: currentUser,
+    enqueueInProgress.current = true
+    setIsQueuing(true)
+    try {
+      await outbox.enqueue(chatId, content)
+      setInputValue('')
+      if (textareaRef.current) textareaRef.current.style.height = 'auto'
+      sendTypingEvent(false)
+    } catch {
+      toast.error('Could not queue this message. Your draft is still here.')
+    } finally {
+      enqueueInProgress.current = false
+      setIsQueuing(false)
     }
-    setMessages((prev) => [...prev, optimistic])
-
-    // Insert into Supabase (RLS enforces participant membership)
-    const { data, error } = await supabase
-      .from('messages')
-      .insert({ chat_id: chatId, sender_id: currentUser.id, content })
-      .select()
-      .single()
-
-    if (error) {
-      // Rollback optimistic message on error
-      setMessages((prev) => prev.filter((m) => m.id !== tempId))
-      console.error('Send failed:', error.message)
-    } else if (data) {
-      // Replace optimistic with real row
-      setMessages((prev) =>
-        prev.map((m) => (m.id === tempId ? { ...data, sender: currentUser } : m))
-      )
-    }
-
-    setIsSending(false)
-    textareaRef.current?.focus()
-  }, [inputValue, isSending, chatId, currentUser, sendTypingEvent, supabase])
+  }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -431,6 +432,11 @@ export default function ChatWindow({
                 reactions={msgReactions}
                 currentUserId={currentUser.id}
                 onReaction={handleReaction}
+                sendState={msg.sendState}
+                failure={msg.failure}
+                onRetry={msg.sendState === 'failed' ? () => {
+                  void outbox.retry(msg.id).catch(() => toast.error('Could not requeue this message.'))
+                } : undefined}
               />
             )
           })}
@@ -473,7 +479,7 @@ export default function ChatWindow({
               onChange={handleInputChange}
               onKeyDown={handleKeyDown}
               placeholder="Type a message… (Enter to send)"
-              disabled={isSending}
+              readOnly={isQueuing}
               className={cn(
                 'max-h-[120px] flex-1 resize-none bg-transparent text-sm leading-relaxed',
                 'placeholder:text-muted-foreground focus:outline-none',
@@ -487,7 +493,7 @@ export default function ChatWindow({
             id="send-message-btn"
             size="icon"
             onClick={sendMessage}
-            disabled={!inputValue.trim() || isSending}
+            disabled={!inputValue.trim() || isQueuing}
             className={cn(
               'h-10 w-10 shrink-0 rounded-full transition-all duration-200',
               inputValue.trim()

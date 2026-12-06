@@ -24,6 +24,7 @@ import { signOut } from '@/app/actions/auth'
 import AddFriendForm from '@/components/AddFriendForm'
 import FriendRequestList from '@/components/FriendRequestList'
 import ChatList from '@/components/ChatList'
+import { useMessageOutbox } from '@/components/MessageOutboxProvider'
 import type { ChatWithDetails, FriendRequestWithProfile, Profile } from '@/lib/types'
 
 interface Props {
@@ -39,6 +40,7 @@ export default function DashboardShell({
   initialChats,
   children,
 }: Props) {
+  const outbox = useMessageOutbox()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [friendRequests, setFriendRequests] =
     useState<FriendRequestWithProfile[]>(initialFriendRequests)
@@ -239,7 +241,7 @@ export default function DashboardShell({
               <X className="h-4 w-4" />
             </Button>
             {/* Desktop: logout button */}
-            <form action={signOut} className="hidden md:block">
+            <form action={signOut} onSubmit={outbox.pauseForLogout} className="hidden md:block">
               <Button
                 id="logout-btn"
                 type="submit"
@@ -297,7 +299,7 @@ export default function DashboardShell({
 
           {/* Mobile-only: logout at bottom of drawer */}
           <div className="md:hidden border-t border-sidebar-border p-3">
-            <form action={signOut}>
+            <form action={signOut} onSubmit={outbox.pauseForLogout}>
               <Button
                 type="submit"
                 variant="ghost"

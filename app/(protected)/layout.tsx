@@ -10,6 +10,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getDashboardData } from '@/lib/queries'
 import DashboardShell from '@/components/DashboardShell'
+import { MessageOutboxProvider } from '@/components/MessageOutboxProvider'
 import type { Profile } from '@/lib/types'
 
 export default async function ProtectedLayout({
@@ -37,13 +38,15 @@ export default async function ProtectedLayout({
 
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground antialiased">
-      <DashboardShell
-        profile={profile}
-        initialFriendRequests={friendRequests}
-        initialChats={chats}
-      >
-        {children}
-      </DashboardShell>
+      <MessageOutboxProvider key={profile.id} userId={profile.id}>
+        <DashboardShell
+          profile={profile}
+          initialFriendRequests={friendRequests}
+          initialChats={chats}
+        >
+          {children}
+        </DashboardShell>
+      </MessageOutboxProvider>
     </div>
   )
 }

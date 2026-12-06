@@ -23,6 +23,9 @@ interface Props {
   reactions: Map<string, Set<string>>
   currentUserId: string
   onReaction: (messageId: string, emoji: string) => void
+  sendState?: 'sending' | 'queued' | 'failed'
+  failure?: string
+  onRetry?: () => void
 }
 
 export function MessageBubble({
@@ -33,9 +36,13 @@ export function MessageBubble({
   reactions,
   currentUserId,
   onReaction,
+  sendState,
+  failure,
+  onRetry,
 }: Props) {
   // Tap-to-show picker (works on both mobile touch and desktop click)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const canReact = !sendState
 
   const time = formatDistanceToNowStrict(new Date(message.created_at), {
     addSuffix: false,
@@ -81,7 +88,7 @@ export function MessageBubble({
         )}
       >
         {/* Emoji picker — shown on tap/click, hidden on outside tap */}
-        {pickerOpen && (
+        {pickerOpen && canReact && (
           <div
             className={cn(
               'flex gap-1 rounded-full border border-border bg-popover px-2 py-1 shadow-md z-10',
@@ -108,7 +115,7 @@ export function MessageBubble({
 
         {/* Bubble — tap toggles picker, long-press also works */}
         <button
-          onClick={() => setPickerOpen((v) => !v)}
+          onClick={canReact ? () => setPickerOpen((v) => !v) : undefined}
           onBlur={() => setTimeout(() => setPickerOpen(false), 150)}
           className={cn(
             'relative rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm text-left',
@@ -149,7 +156,20 @@ export function MessageBubble({
           )}
         >
           <span>{time}</span>
-          {isOwn && (
+          {sendState === 'sending' && <span role="status">Sending…</span>}
+          {sendState === 'queued' && <span role="status">Queued</span>}
+          {sendState === 'failed' && <span title={failure}>Failed</span>}
+          {onRetry && (
+            <button
+              type="button"
+              className="font-medium text-destructive underline"
+              onClick={onRetry}
+              aria-label="Retry sending this message"
+            >
+              Retry
+            </button>
+          )}
+          {isOwn && canReact && (
             <span title={message.seen_at ? 'Seen' : 'Delivered'}>
               {message.seen_at ? (
                 <CheckCheck className="h-3 w-3 text-primary" />
